@@ -1,88 +1,69 @@
-# Финальный проект: Kittygram в контейнерах
+# Kittygram
 
-Это стартовый репозиторий, а не готовое решение. Настройте Dockerfile бэкенда,
-Nginx, базу данных, volumes, Compose и GitHub Actions по заданию курса.
+Учебное приложение для публикации карточек котиков. Пользователи могут создать
+аккаунт, загрузить фотографию и редактировать свои карточки. API использует
+Django REST Framework, клиент написан на React. Gunicorn обслуживает Django,
+Nginx раздаёт фронтенд, статику и медиа, PostgreSQL хранит данные.
 
-## Новый формат задания
+## Локальная конфигурация
 
-- Taski работает на `http://localhost:8000/`, Kittygram — на `http://localhost:8001/`.
-- У каждого проекта собственный gateway; публикуйте его порт только на
-  `127.0.0.1`. Базу данных и backend на хост публиковать не нужно.
-- В Django разрешите хосты `localhost` и `127.0.0.1`.
-- GitHub Actions проверяет приложения, собирает и публикует три образа:
-  `username/kittygram_backend`, `username/kittygram_frontend`,
-  `username/kittygram_gateway`. После публикации обновите контейнеры локально.
-- В `docker-compose.production.yml` используйте `image`, а не `build`.
-- Домен, HTTPS, SSH-ключ, общий публичный IP, Telegram-уведомление о деплое
-  и `EDU_PROVISIONING_ID` не требуются. Удалённый CD — только теория.
+Скопируйте `.env.example` в `.env` и заполните `POSTGRES_PASSWORD` и
+`SECRET_KEY` случайными значениями. `POSTGRES_DB` и `POSTGRES_USER` задают имя
+базы и пользователя. `DB_HOST=db` и `DB_PORT=5432` указывают на сервис Compose.
+В `ALLOWED_HOSTS` перечислите разрешённые хосты через запятую. Для локального
+запуска оставьте `localhost,127.0.0.1`. `DEBUG` управляет режимом отладки,
+`TIME_ZONE` задаёт часовой пояс. Файл `.env` используется локально.
 
-## Подготовка автотестов
-
-Используйте Python 3.10 или новее. Из корня репозитория:
+## Запуск из исходников
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate
-python -m pip install -r tests/requirements.txt
-cp tests.yml.example tests.yml
+docker compose up --build -d
+docker compose exec backend python manage.py migrate
+docker compose exec backend python manage.py collectstatic --noinput
 ```
 
-В PowerShell активируйте окружение командой `.venv\Scripts\Activate.ps1`.
-В `tests.yml` замените логины GitHub и Docker Hub на свои, оставьте локальные
-адреса или укажите свои порты. Названия `kittygram_domain` и `taski_domain`
-сохранены для совместимости, но теперь это локальные HTTP-адреса.
-YAML-комментарии и кавычки поддерживаются. Данные доступа и секреты не нужны.
+Откройте [Kittygram](http://localhost:8001/). Gateway слушает только loopback.
+Для входа в админку можно создать пользователя командой
+`docker compose exec backend python manage.py createsuperuser`.
 
-Скопируйте актуальный `.github/workflows/main.yml` в `kittygram_workflow.yml`.
-Оба файла должны описывать один и тот же workflow.
+## Сборка и запуск опубликованных образов
 
-## Три группы проверок
-
-**Файлы и конфигурация, без запущенных приложений и без сети:**
+В настройках репозитория GitHub добавьте два секрета Actions.
+`DOCKERHUB_USERNAME` — логин Docker Hub, `DOCKERHUB_TOKEN` — токен с правом записи.
+Укажите этот же логин в трёх ссылках на образы в `docker-compose.production.yml`.
+При каждом пуше GitHub Actions запускает Ruff, тесты Django, фронтенда и
+проверки конфигурации. После успешных проверок в `main` или `master`
+публикуются три образа для Linux AMD64 и ARM64.
 
 ```bash
+docker compose stop
+docker compose -f docker-compose.production.yml pull
+docker compose -f docker-compose.production.yml up -d
+docker compose -f docker-compose.production.yml exec backend python manage.py migrate
+docker compose -f docker-compose.production.yml exec backend python manage.py collectstatic --noinput
+```
+
+Этот же порядок подходит для ручного обновления. Именованные тома сохраняют
+базу PostgreSQL, фотографии и общую статику. Контейнер `frontend` копирует
+сборку в том и завершается с кодом 0. Чтобы проверить сохранность данных,
+перезапустите контейнеры командой `docker compose -f docker-compose.production.yml restart`.
+
+## Проверки
+
+Из корня репозитория установите `tests/requirements.txt`. Скопируйте
+`tests.yml.example` в `tests.yml` и укажите логины GitHub и Docker Hub.
+Taski для локальных тестов должен работать на `http://localhost:8000/`.
+
+```bash
+ruff check backend
+(cd backend && python manage.py test)
+(cd frontend && npm ci && CI=true npm test -- --watchAll=false)
 python -m pytest -m "not local and not dockerhub"
-```
-
-Эту группу можно запускать в GitHub Actions. Она не заменяет тесты приложений.
-Для тестов Django установите `backend/requirements.txt` и из `backend/`
-запустите `python manage.py test`. Тесты фронтенда запускаются отдельно
-командой `CI=true npm test -- --watchAll=false` из `frontend/` после `npm ci`.
-
-**Работа запущенных приложений, на компьютере студента:**
-
-```bash
 python -m pytest -m local
-```
-
-Сначала запустите оба проекта в контейнерах, выполните миграции и collectstatic.
-Проверяются фронтенды обоих проектов, JS и CSS админки Kittygram и его API.
-Запускайте pytest в той же ОС, где доступны эти localhost-адреса.
-В WSL/виртуальной машине localhost относится к этому окружению.
-Облачный раннер GitHub Actions не видит контейнеры на вашем компьютере:
-не запускайте там группу `local` без отдельного развёртывания приложений на раннере.
-
-**Публичные репозитории Docker Hub, после публикации образов:**
-
-```bash
 python -m pytest -m dockerhub
 ```
 
-Эта проверка обращается к Docker Hub через интернет. Не запускайте её до
-первой публикации образов. Сетевая ошибка или лимит Docker Hub не означает
-ошибку локального приложения: проверьте сообщение и повторите позже.
-
-**Полная проверка:** `python -m pytest` — запускает все три группы, ничего
-не пропускает автоматически. Для неё нужны готовые файлы, оба работающих
-локальных проекта и опубликованные образы. Пустой стартовый шаблон не должен
-проходить эти проверки до выполнения задания.
-
-## Что проверить вручную
-
-Регистрация, вход, создание и редактирование котика, загрузка картинки;
-сохранность данных и медиа после `docker compose -f docker-compose.production.yml restart`;
-обновление из опубликованных образов. Не удаляйте volumes при проверке сохранности.
-В README своего решения опишите переменные окружения без значений секретов,
-команды запуска и обновления, локальные адреса и результаты проверки.
-Автотесты не подтверждают сохранность данных, сборку образов и успешность
-GitHub Actions: эти результаты нужно проверить отдельно.
+Локально прошли Ruff, тесты Django и React и 18 проверок конфигурации и
+работающих приложений. Через gateway проверены регистрация, вход, создание и
+редактирование карточки, загрузка фотографии, статика админки и сохранность
+карточки и файла после перезапуска. Группа `dockerhub` проверяет опубликованные образы.

@@ -150,3 +150,8 @@ media/
 
 # Others
 node_modules
+
+# Local deployment and verification
+/collected_static/
+/backend/collected_static/
+/tests.yml

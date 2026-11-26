@@ -1,0 +1,82 @@
+name: Kittygram CI
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backend-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.11'
+          cache: pip
+      - name: Install dependencies
+        run: python -m pip install -r backend/requirements.txt -r tests/requirements.txt ruff
+      - name: Lint backend
+        run: ruff check backend
+      - name: Run Django tests
+        working-directory: backend
+        run: python manage.py test
+      - name: Check Compose and workflow files
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          import yaml
+          compose = yaml.safe_load(Path("docker-compose.production.yml").read_text())
+          namespace = compose["services"]["gateway"]["image"].split("/", 1)[0]
+          sample = Path("tests.yml.example").read_text()
+          sample = sample.replace("your-github-login", os.environ["GITHUB_REPOSITORY_OWNER"])
+          sample = sample.replace("your-dockerhub-login", namespace)
+          Path("tests.yml").write_text(sample)
+          PY
+          python -m pytest -m "not local and not dockerhub"
+
+  frontend-tests:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm test -- --watchAll=false
+
+  publish-images:
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
+    needs: [backend-tests, frontend-tests]
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - component: backend
+            context: backend
+          - component: frontend
+            context: frontend
+          - component: gateway
+            context: nginx
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: ./${{ matrix.context }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ secrets.DOCKERHUB_USERNAME }}/kittygram_${{ matrix.component }}:latest
